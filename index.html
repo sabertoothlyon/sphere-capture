@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Sphere Capture — full 360×180 environment</title>
+<meta name="description" content="Capture a full sphere with guided phone photos and stitch an equirectangular 360x180 environment in the browser.">
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#0b1620;color:#eef6f8;font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
+#stage{position:fixed;inset:0}video,#preview{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#10222e}
+#preview{display:none;cursor:grab;touch-action:none}
+#reticle{position:absolute;left:50%;top:50%;width:74px;height:74px;margin:-37px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #0008,inset 0 0 0 1px #0006;pointer-events:none}
+#reticle:before,#reticle:after{content:"";position:absolute;background:#fff}#reticle:before{left:50%;top:8px;width:2px;height:12px}#reticle:after{left:8px;top:50%;width:12px;height:2px}
+#reticle.lock{border-color:#57e6a9;box-shadow:0 0 24px #57e6a9aa}
+#targetDot{position:absolute;width:22px;height:22px;margin:-11px;border:3px solid #ffd166;border-radius:50%;background:#ffd16633;pointer-events:none;transition:left .12s,top .12s}
+#hud{position:absolute;top:calc(10px + env(safe-area-inset-top));left:12px;right:64px;display:flex;gap:8px;align-items:center;pointer-events:none}
+.chip{background:#07131acc;border:1px solid #ffffff2b;border-radius:999px;padding:7px 12px;font-weight:650;backdrop-filter:blur(8px)}
+#menuBtn{position:absolute;top:calc(10px + env(safe-area-inset-top));right:12px;width:44px;height:44px;border-radius:50%;border:1px solid #ffffff3a;background:#07131acc;color:#fff;font-size:21px;z-index:5}
+#panel{position:absolute;top:calc(62px + env(safe-area-inset-top));right:12px;width:min(340px,calc(100vw - 24px));max-height:calc(100dvh - 150px);overflow:auto;background:#0a1a26f2;border:1px solid #ffffff2b;border-radius:18px;padding:14px;z-index:4;display:none}
+body.open #panel{display:block}
+#panel h1{font-size:19px;margin:0 0 4px}#panel p{color:#b9cdd6;margin:6px 0 12px}
+button,.filebtn{appearance:none;border:0;border-radius:12px;background:#1d4356;color:#fff;padding:11px 13px;font:inherit;font-weight:650;cursor:pointer;display:inline-block;text-align:center}
+button.primary{background:#0e9f6e}button.warn{background:#8a5a12}button:disabled{opacity:.45}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.wide{width:100%;margin-top:8px}
+label{display:block;margin:12px 0 4px;color:#cfe0e8;font-size:13px}input[type=range]{width:100%}select{width:100%;padding:10px;border-radius:10px}
+#map{width:100%;aspect-ratio:2/1;background:#123044;border-radius:12px;margin-top:10px}
+#bottom{position:absolute;left:0;right:0;bottom:calc(14px + env(safe-area-inset-bottom));display:flex;justify-content:center;align-items:center;gap:14px;pointer-events:none}
+#bottom button{pointer-events:auto}#capture{width:72px;height:72px;border-radius:50%;background:#fff;color:#123;border:6px solid #ffffff55;font-size:13px}
+#status{position:absolute;left:12px;bottom:calc(100px + env(safe-area-inset-bottom));max-width:min(520px,calc(100vw - 24px));background:#07131ab8;border-radius:12px;padding:9px 12px;color:#dcebf1}
+textarea{width:100%;height:118px;border-radius:12px;background:#06121b;color:#c9f2df;border:1px solid #ffffff2b;padding:10px;font:12px ui-monospace,monospace}
+.small{font-size:12.5px;color:#a9bfca}.row{display:flex;gap:8px;align-items:center}.row>*{flex:1}
+@media(max-width:700px){#status{bottom:calc(96px + env(safe-area-inset-bottom));font-size:13px}.chip{font-size:13px}}
+</style></head><body>
+<div id="stage">
+<video id="cam" playsinline muted></video><canvas id="preview"></canvas>
+<div id="targetDot"></div><div id="reticle"></div>
+<div id="hud"><span class="chip">◉ Sphere Capture</span><span class="chip" id="count">0 / 26</span><span class="chip" id="aim">target —</span></div>
+<button id="menuBtn" aria-label="Toggle options">☰</button>
+<section id="panel">
+<h1>Full sphere, not just 360°</h1>
+<p>26 guided shots: 3 rows × 8 around, plus zenith and nadir. Stitched on-device into a 360×180 equirectangular environment.</p>
+<div class="grid">
+<button id="startCam" class="primary">Start camera</button>
+<button id="motion">Enable motion</button>
+<button id="calibrate">Calibrate facing</button>
+<button id="sample">Use sample sphere</button>
+</div>
+<label class="filebtn wide" for="upload">Upload photos instead</label>
+<input id="upload" type="file" accept="image/*" multiple hidden>
+<p class="small">Uploads fill missing targets in order. Tap a dot on the map to choose the next target. Camera needs HTTPS (GitHub Pages qualifies); iOS asks separately for motion permission. Nothing leaves this device.</p>
+<canvas id="map" width="640" height="320"></canvas>
+<label>Camera horizontal FOV <span id="fovVal">62°</span></label>
+<input id="fov" type="range" min="40" max="95" value="62">
+<label>Manual yaw <span id="yawVal">0°</span></label>
+<input id="yaw" type="range" min="-180" max="180" value="0">
+<label>Manual pitch <span id="pitchVal">0°</span></label>
+<input id="pitch" type="range" min="-90" max="90" value="0">
+<label><input id="auto" type="checkbox" checked> Auto-capture when aligned</label>
+<label>Output size</label>
+<select id="size"><option value="2048">2048 × 1024 (phone)</option><option value="4096">4096 × 2048 (desktop)</option><option value="1024">1024 × 512 (fast)</option></select>
+<button id="stitch" class="primary wide">Stitch equirect sphere</button>
+<div class="grid" style="margin-top:8px">
+<button id="dlJpg" disabled>Download JPG</button><button id="dlPng" disabled>Download PNG</button>
+<button id="viewBtn" disabled>3D preview</button><button id="clear" class="warn">Clear shots</button>
+</div>
+<button class="wide" onclick="window.open('https://sabertoothlyon.github.io/panorama/','_blank')">Open Panorama Tool (import download)</button>
+<label>Three.js environment snippet</label>
+<textarea id="snippet" readonly></textarea>
+<button id="copy" class="wide">Copy snippet</button>
+<p class="small">Limits: orientation is estimated, not feature-matched. Stand in one spot, rotate around the phone, overlap generously, avoid close foreground. FOV slider is the main correction if seams stretch.</p>
+</section>
+<div id="status">Start camera, enable motion, calibrate facing, then turn to the gold target. Or use the sample sphere.</div>
+<div id="bottom"><button id="prev">‹ Target</button><button id="capture">CAPTURE</button><button id="next">Target ›</button></div>
+</div>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), D=Math.PI/180, clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const norm180=a=>((a+180)%360+360)%360-180;
+const targets=[];
+for(const p of[45,0,-45])for(let i=0;i<8;i++)targets.push({yaw:i*45,pitch:p});
+targets.push({yaw:0,pitch:90},{yaw:0,pitch:-90});
+let shots=new Array(targets.length).fill(null), cur=8, heading=0,pitchNow=0,haveMotion=false,calH=0,calP=0,lockSince=0,lastCap=0,stream=null,resultCanvas=null,previewOn=false;
+$("snippet").value=`const tex = new THREE.TextureLoader().load('sphere.jpg');\ntex.mapping = THREE.EquirectangularReflectionMapping;\ntex.colorSpace = THREE.SRGBColorSpace;\nscene.background = tex;\nscene.environment = tex; // image-based lighting`;
+$("menuBtn").onclick=()=>{document.body.classList.toggle("open");$("menuBtn").textContent=document.body.classList.contains("open")?"✕":"☰"};
+function status(s){$("status").textContent=s}
+function nextMissing(from=cur){for(let k=0;k<targets.length;k++){const i=(from+k)%targets.length;if(!shots[i])return i}return cur}
+function drawMap(){
+ const c=$("map"),x=c.getContext("2d");x.clearRect(0,0,640,320);
+ const g=x.createLinearGradient(0,0,0,320);g.addColorStop(0,"#7ec8e3");g.addColorStop(.5,"#dceef2");g.addColorStop(.55,"#7fae7a");g.addColorStop(1,"#4d6b45");x.fillStyle=g;x.fillRect(0,0,640,320);
+ x.strokeStyle="#ffffff55";for(let i=0;i<=8;i++){x.beginPath();x.moveTo(i*80,0);x.lineTo(i*80,320);x.stroke()}for(let i=0;i<=4;i++){x.beginPath();x.moveTo(0,i*80);x.lineTo(640,i*80);x.stroke()}
+ targets.forEach((t,i)=>{const px=(norm180(t.yaw)+180)/360*640,py=(90-t.pitch)/180*320;
+  x.beginPath();x.arc(px,py,i===cur?13:10,0,7);x.fillStyle=shots[i]?"#22c55e":(i===cur?"#ffd166":"#ffffffcc");x.fill();x.strokeStyle="#123";x.stroke();
+  x.fillStyle="#123";x.font="bold 11px system-ui";x.textAlign="center";x.fillText(i+1,px,py+4)});
+ $("count").textContent=shots.filter(Boolean).length+" / "+targets.length;
+ const t=targets[cur];$("aim").textContent="target "+(cur+1)+" · yaw "+t.yaw+"° pitch "+t.pitch+"°";
+}
+$("map").onclick=e=>{const r=$("map").getBoundingClientRect(),mx=(e.clientX-r.left)/r.width*640,my=(e.clientY-r.top)/r.height*320;
+ let best=0,bd=1e9;targets.forEach((t,i)=>{const px=(norm180(t.yaw)+180)/360*640,py=(90-t.pitch)/180*320,d=(px-mx)**2+(py-my)**2;if(d<bd){bd=d;best=i}});cur=best;drawMap();status("Next target "+(cur+1)+": yaw "+targets[cur].yaw+"°, pitch "+targets[cur].pitch+"°.")};
+$("prev").onclick=()=>{cur=(cur+targets.length-1)%targets.length;drawMap()};
+$("next").onclick=()=>{cur=(cur+1)%targets.length;drawMap()};
+for(const id of["fov","yaw","pitch"])$(id).oninput=()=>{$(id+"Val").textContent=$(id).value+"°";if(!haveMotion){heading=+$("yaw").value;pitchNow=+$("pitch").value;aim()}};
+$("startCam").onclick=async()=>{
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1920},height:{ideal:1440}},audio:false});
+  $("cam").srcObject=stream;await $("cam").play();previewOn=false;$("preview").style.display="none";$("cam").style.display="block";
+  status("Camera on. Enable motion, point at your starting view, tap Calibrate facing.");}
+ catch(e){status("Camera unavailable ("+e.name+"). Use Upload photos or the sample sphere. Camera requires HTTPS and permission.")}
+};
+$("motion").onclick=async()=>{
+ try{if(typeof DeviceOrientationEvent!=="undefined"&&DeviceOrientationEvent.requestPermission){const r=await DeviceOrientationEvent.requestPermission();if(r!=="granted")throw new Error("motion denied")}}
+ catch(e){status("Motion permission denied — use manual yaw/pitch sliders in ☰.");return}
+ window.addEventListener("deviceorientation",e=>{
+  const h=(typeof e.webkitCompassHeading==="number")?e.webkitCompassHeading:(360-(e.alpha||0));
+  heading=norm180(h-calH); pitchNow=clamp(((e.beta||90)-90)-calP,-90,90);haveMotion=true;aim();
+ });
+ status("Motion on. Point at starting view and Calibrate facing, so target 9 is straight ahead.");
+};
+$("calibrate").onclick=()=>{ // re-zero: current physical heading becomes yaw 0, current tilt pitch 0
+ calH+=heading;calP+=(pitchNow);heading=0;pitchNow=0;cur=8;drawMap();aim();status("Calibrated. Target 9 is straight ahead; follow the gold dot around and up/down.")};
+function aim(){
+ const t=targets[cur],dy=norm180(t.yaw-heading),dp=t.pitch-pitchNow;
+ const dot=$("targetDot"),sx=clamp(50+dy/70*100,4,96),sy=clamp(50-dp/90*100,6,94);
+ dot.style.left=sx+"%";dot.style.top=sy+"%";
+ const aligned=Math.abs(dy)<7&&Math.abs(dp)<7;
+ $("reticle").classList.toggle("lock",aligned);
+ if(aligned&&$("auto").checked&&stream&&performance.now()-lastCap>1200){
+   if(!lockSince)lockSince=performance.now();
+   if(performance.now()-lockSince>550){lockSince=0;capture()}
+ }else lockSince=0;
+}
+setInterval(aim,180);
+function frameFrom(source,w,h,yaw,pitch){
+ const scale=Math.min(1,1280/Math.max(w,h)),c=document.createElement("canvas");
+ c.width=Math.round(w*scale);c.height=Math.round(h*scale);c.getContext("2d").drawImage(source,0,0,c.width,c.height);
+ return{canvas:c,yaw,pitch};
+}
+function capture(){
+ const v=$("cam");if(!stream||!v.videoWidth){status("Start the camera first, or upload/sample.");return}
+ const t=targets[cur];
+ shots[cur]=frameFrom(v,v.videoWidth,v.videoHeight,haveMotion?heading:+$("yaw").value,haveMotion?pitchNow:+$("pitch").value);
+ lastCap=performance.now();status("Captured target "+(cur+1)+" ("+shots.filter(Boolean).length+"/26).");
+ cur=nextMissing(cur+1);drawMap();
+ if(shots.every(Boolean))status("All 26 captured. Open ☰ and Stitch equirect sphere.");
+}
+$("capture").onclick=capture;
+$("upload").onchange=async e=>{
+ for(const f of e.target.files){const bmp=await createImageBitmap(f);const i=shots[cur]?nextMissing(cur):cur;
+  shots[i]=frameFrom(bmp,bmp.width,bmp.height,targets[i].yaw,targets[i].pitch);cur=nextMissing(i+1)}
+ drawMap();status(shots.filter(Boolean).length+"/26 photos assigned to targets. Stitch when ready — partial spheres work too, holes are filled with sky/ground gradient.");
+};
+// --- synthetic sample scene ---
+function sceneColor(lon,lat){
+ const sun=Math.max(0,Math.cos((lon+40)*D)*Math.cos((lat-34)*D));
+ let r,g,b;
+ if(lat>0){const t=lat/90;r=90+90*t;g=165+55*t;b=215+35*t}
+ else{const t=-lat/90;r=105-35*t;g=150-55*t;b=82-25*t}
+ const ridge=7+5*Math.sin(lon*3*D)+3*Math.sin(lon*7*D+2);
+ if(lat>0&&lat<ridge){r=72;g=105;b=88}                       // mountains
+ if(lat>-4&&lat<1.5&&Math.sin(lon*2*D)>0.25){r=58;g=140;b=170} // ocean band
+ const cloud=Math.sin(lon*5*D+lat*.4)*Math.sin(lat*2.2*D);
+ if(lat>18&&cloud>.72){r=g=b=245}
+ r+=255*Math.pow(sun,90);g+=220*Math.pow(sun,90);b+=150*Math.pow(sun,90);
+ r+=70*Math.pow(sun,6);g+=45*Math.pow(sun,6);
+ if(Math.abs(norm180(lon-120))<7&&lat>-2&&lat<22){r=45;g=80;b=48} // palm-ish trunk/canopy block
+ return[r,g,b];
+}
+function basis(yaw,pitch){const Y=yaw*D,P=pitch*D;
+ const f=[Math.cos(P)*Math.sin(Y),Math.sin(P),Math.cos(P)*Math.cos(Y)];
+ const r=[Math.cos(Y),0,-Math.sin(Y)];
+ const u=[f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]];
+ return{f,r,u}}
+$("sample").onclick=()=>{
+ const fov=+$("fov").value,w=360,h=480,tanH=Math.tan(fov*D/2),tanV=tanH*h/w;
+ targets.forEach((t,i)=>{const c=document.createElement("canvas");c.width=w;c.height=h;
+  const ctx=c.getContext("2d"),img=ctx.createImageData(w,h),{f,r,u}=basis(t.yaw,t.pitch);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+   const cx=(2*x/w-1)*tanH,cy=(1-2*y/h)*tanV;
+   let dx=r[0]*cx+u[0]*cy+f[0],dy=r[1]*cx+u[1]*cy+f[1],dz=r[2]*cx+u[2]*cy+f[2];
+   const m=Math.hypot(dx,dy,dz);dx/=m;dy/=m;dz/=m;
+   const[rr,gg,bb]=sceneColor(Math.atan2(dx,dz)/D,Math.asin(dy)/D),o=(y*w+x)*4;
+   img.data[o]=rr;img.data[o+1]=gg;img.data[o+2]=bb;img.data[o+3]=255}
+  ctx.putImageData(img,0,0);shots[i]={canvas:c,yaw:t.yaw,pitch:t.pitch}});
+ drawMap();status("Sample sphere loaded: 26 synthetic frames. Stitching…");stitch();
+};
+// --- stitch ---
+function stitch(){
+ const frames=shots.filter(Boolean);
+ if(!frames.length){status("No shots yet — capture, upload, or use the sample.");return}
+ const W=+$("size").value,H=W/2,fov=+$("fov").value,tanH=Math.tan(fov*D/2);
+ const acc=new Float32Array(W*H*3),wsum=new Float32Array(W*H);
+ // exposure match to median mean-luminance
+ const means=frames.map(fr=>{const c=fr.canvas,x=c.getContext("2d"),d=x.getImageData(0,0,c.width,c.height).data;let s=0,n=0;
+  for(let i=0;i<d.length;i+=64){s+=.2126*d[i]+.7152*d[i+1]+.0722*d[i+2];n++}fr.data=d;return s/n});
+ const med=[...means].sort((a,b)=>a-b)[means.length>>1];
+ frames.forEach((fr,fi)=>{
+  const gain=clamp(med/Math.max(1,means[fi]),.7,1.4),c=fr.canvas,tanV=tanH*c.height/c.width;
+  const fovV=2*Math.atan(tanV)/D,{f,r,u}=basis(fr.yaw,fr.pitch);
+  const yawSpan=fov/2+12,lat0=clamp(fr.pitch-fovV/2-12,-90,90),lat1=clamp(fr.pitch+fovV/2+12,-90,90);
+  const y0=Math.floor((90-lat1)/180*H),y1=Math.ceil((90-lat0)/180*H);
+  const x0=Math.floor((fr.yaw-yawSpan+180)/360*W),x1=Math.ceil((fr.yaw+yawSpan+180)/360*W);
+  for(let py=y0;py<y1;py++){const lat=90-(py+.5)/H*180,cl=Math.cos(lat*D),sl=Math.sin(lat*D);
+   for(let px=x0;px<x1;px++){const lon=((px%W)+W)%W/W*360-180;
+    const dx=cl*Math.sin(lon*D),dy=sl,dz=cl*Math.cos(lon*D);
+    const zc=dx*f[0]+dy*f[1]+dz*f[2];if(zc<=.12)continue;
+    const uu=.5+(dx*r[0]+dy*r[1]+dz*r[2])/zc/(2*tanH);
+    const vv=.5-(dx*u[0]+dy*u[1]+dz*u[2])/zc/(2*tanV);
+    if(uu<0||uu>=1||vv<0||vv>=1)continue;
+    const edge=Math.min(uu,1-uu,vv,1-vv),w=Math.pow(clamp(edge/.18,0,1),2)*Math.pow(zc,2);
+    if(w<=0)continue;
+    const sx=Math.min(c.width-1,uu*c.width|0),sy=Math.min(c.height-1,vv*c.height|0),si=(sy*c.width+sx)*4;
+    const o=(py*W+(((px%W)+W)%W));
+    acc[o*3]+=fr.data[si]*gain*w;acc[o*3+1]+=fr.data[si+1]*gain*w;acc[o*3+2]+=fr.data[si+2]*gain*w;wsum[o]+=w;
+   }}}
+ );
+ resultCanvas=document.createElement("canvas");resultCanvas.width=W;resultCanvas.height=H;
+ const ctx=resultCanvas.getContext("2d"),img=ctx.createImageData(W,H);let covered=0;
+ for(let py=0;py<H;py++){const lat=90-(py+.5)/H*180;
+  for(let px=0;px<W;px++){const o=py*W+px,di=o*4;
+   if(wsum[o]>0){covered++;img.data[di]=acc[o*3]/wsum[o];img.data[di+1]=acc[o*3+1]/wsum[o];img.data[di+2]=acc[o*3+2]/wsum[o]}
+   else{const[rr,gg,bb]=lat>0?[135,190,225]:[95,130,80];img.data[di]=rr;img.data[di+1]=gg;img.data[di+2]=bb}
+   img.data[di+3]=255}}
+ ctx.putImageData(img,0,0);
+ const pct=Math.round(covered/(W*H)*100);
+ for(const id of["dlJpg","dlPng","viewBtn"])$(id).disabled=false;
+ status("Stitched "+frames.length+" frames → "+W+"×"+H+" equirect, "+pct+"% covered"+(pct<98?" (holes gradient-filled — capture missing targets for full cover)":"")+". Download it or open 3D preview.");
+ showPreview();
+}
+$("stitch").onclick=()=>{status("Stitching…");setTimeout(stitch,30)};
+function download(type){if(!resultCanvas)return;resultCanvas.toBlob(b=>{const a=document.createElement("a");
+ a.href=URL.createObjectURL(b);a.download="sphere-equirect."+(type==="image/png"?"png":"jpg");a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000)},type,.92)}
+$("dlJpg").onclick=()=>download("image/jpeg");$("dlPng").onclick=()=>download("image/png");
+$("copy").onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText($("snippet").value);status("Three.js snippet copied.")};
+$("clear").onclick=()=>{shots=new Array(targets.length).fill(null);cur=8;resultCanvas=null;drawMap();status("Cleared.")};
+// --- inside-out WebGL preview ---
+let gl,prog,tex,viewYaw=0,viewPitch=0;
+function showPreview(){
+ if(!resultCanvas)return;previewOn=true;$("cam").style.display="none";$("preview").style.display="block";
+ const cv=$("preview");cv.width=innerWidth*devicePixelRatio;cv.height=innerHeight*devicePixelRatio;
+ gl=gl||cv.getContext("webgl");if(!gl){status("WebGL unavailable for preview; download still works.");return}
+ if(!prog){
+  const vs="attribute vec2 p;varying vec2 v;void main(){v=p;gl_Position=vec4(p,0.,1.);}";
+  const fs=`precision highp float;varying vec2 v;uniform sampler2D t;uniform vec2 rot;uniform float aspect;
+  void main(){float fov=1.25;vec3 d=normalize(vec3(v.x*aspect*tan(fov/2.),v.y*tan(fov/2.),1.));
+  float cp=cos(rot.y),sp=sin(rot.y);d=vec3(d.x,cp*d.y-sp*d.z,sp*d.y+cp*d.z);
+  float cy=cos(rot.x),sy=sin(rot.x);d=vec3(cy*d.x+sy*d.z,d.y,-sy*d.x+cy*d.z);
+  float lon=atan(d.x,d.z),lat=asin(clamp(d.y,-1.,1.));
+  gl_FragColor=texture2D(t,vec2(lon/6.2831853+.5,.5-lat/3.14159265));}`;
+  const sh=(ty,s)=>{const o=gl.createShader(ty);gl.shaderSource(o,s);gl.compileShader(o);return o};
+  prog=gl.createProgram();gl.attachShader(prog,sh(gl.VERTEX_SHADER,vs));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(prog);
+  const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  const loc=gl.getAttribLocation(prog,"p");gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+  tex=gl.createTexture();
+ }
+ gl.bindTexture(gl.TEXTURE_2D,tex);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,resultCanvas);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+ drawPreview();status("3D preview: drag to look around inside your sphere. ☰ for download / snippet.");
+}
+function drawPreview(){if(!gl||!previewOn)return;const cv=$("preview");
+ gl.viewport(0,0,cv.width,cv.height);gl.useProgram(prog);
+ gl.uniform2f(gl.getUniformLocation(prog,"rot"),viewYaw,viewPitch);
+ gl.uniform1f(gl.getUniformLocation(prog,"aspect"),cv.width/cv.height);
+ gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
+let drag=null;
+$("preview").addEventListener("pointerdown",e=>{drag=[e.clientX,e.clientY]});
+addEventListener("pointermove",e=>{if(!drag)return;viewYaw-=(e.clientX-drag[0])*.005;viewPitch=clamp(viewPitch+(e.clientY-drag[1])*.005,-1.45,1.45);drag=[e.clientX,e.clientY];drawPreview()});
+addEventListener("pointerup",()=>drag=null);
+addEventListener("resize",()=>{if(previewOn)showPreview()});
+$("viewBtn").onclick=showPreview;
+drawMap();aim();
+if(new URLSearchParams(location.search).has("test"))setTimeout(()=>$("sample").click(),300);
+</script></body></html>
